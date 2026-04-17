@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Living Moss Simulation</title>
+<style>
+  body, html { margin:0; padding:0; background:#111; overflow:hidden; font-family:sans-serif; color:white;}
+  canvas { display:block; margin:auto; background:#111;}
+  #controls { position:absolute; top:10px; left:10px; z-index:10; background:rgba(0,0,0,0.5); padding:10px; border-radius:5px;}
+  label { display:block; margin:5px 0; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <label>Growth Probability: <input type="range" id="growthProb" min="0" max="1" step="0.01" value="0.7"></label>
+  <label>Alpha Fade: <input type="range" id="alphaFade" min="0" max="0.01" step="0.001" value="0.0025"></label>
+  <label>Cell Size: <input type="range" id="cellSize" min="3" max="10" step="1" value="4"></label>
+  <label>Initial Seeds: <input type="number" id="initialSeeds" min="10" max="200" step="1" value="50"></label>
+  <button id="reset">Reset</button>
+</div>
+<canvas id="mossCanvas"></canvas>
+
+<script>
+class Layer {
+  constructor(color, opacity, role, growthPotential){
+    this.color=color;
+    this.opacity=opacity;
+    this.role=role;
+    this.growthPotential=growthPotential;
+    this.age=0;
+  }
+}
+
+class Cell {
+  constructor(maxLayers=4){
+    this.layers=[];
+    this.maxLayers=maxLayers;
+  }
+  addLayer(layer){
+    if(this.layers.length<this.maxLayers) this.layers.push(layer);
+  }
+}
+
+class MossGrid {
+  constructor(canvasId, config={}){
+    this.canvas=document.getElementById(canvasId);
+    this.ctx=this.canvas.getContext('2d');
+
+    this.config=Object.assign({
+      cellSize:4,
+      gridWidth:150,
+      gridHeight:100,
+      initialSeeds:50,
+      maxLayers:2,
+      growthProbability:0.7,
+      alphaFade:0.0025,
+      neighborChecks:1,
+      regenRate:0.001,
+      randomSeedingRate:0.5 // seeds per frame
+    },config);
+
+    this.canvas.width=this.config.gridWidth*this.config.cellSize;
+    this.canvas.height=this.config.gridHeight*this.config.cellSize;
+
+    this.grid=[];
+    this.activeCells=new Set();
+    for(let y=0;y<this.config.gridHeight;y++){
+      const row=[];
+      for(let x=0;x<this.config.gridWidth;x++){
+        row.push(new Cell(this.config.maxLayers));
+      }
+      this.grid.push(row);
+    }
+
+    this.roles=["aggressive","defensive","symbiotic"];
+    this.seedGrid();
+    this.animate();
+  }
+
+  seedGrid(){
+    for(let i=0;i<this.config.initialSeeds;i++){
+      const x=Math.floor(Math.random()*this.config.gridWidth);
+      const y=Math.floor(Math.random()*this.config.gridHeight);
+      const role=this.roles[Math.floor(Math.random()*this.roles.length)];
+      const layer=new Layer(this.getRoleColor(role),Math.random()*0.8+0.2,role,Math.random()*0.5+0.5);
+      this.grid[y][x].addLayer(layer);
+      this.activeCells.add(`${x},${y}`);
+    }
+  }
+
+  getRoleColor(role){
+    switch(role){
+      case "aggressive": return "34,55,20";
+      case "defensive": return "100,160,60";
+      case "symbiotic": return "80,120,80";
+    }
+  }
+
+  updateGrid(){
+    const newActive=new Set();
+    const newLayers=[];
+
+    // Randomly add a new seed occasionally
+    if(Math.random()<this.config.randomSeedingRate){
+      const x=Math.floor(Math.random()*this.config.gridWidth);
+      const y=Math.floor(Math.random()*this.config.gridHeight);
+      const role=this.roles[Math.floor(Math.random()*this.roles.length)];
+      const layer=new Layer(this.getRoleColor(role),Math.random()*0.8+0.2,role,Math.random()*0.5+0.5);
+      this.grid[y][x].addLayer(layer);
+      this.activeCells.add(`${x},${y}`);
+    }
+
+    for(const key of this.activeCells){
+      const [x,y]=key.split(',').map(Number);
+      const cell=this.grid[y][x];
+      for(const layer of cell.layers){
+        layer.age++;
+        // Fade slowly and regenerate if neighbors present
+        layer.opacity-=this.config.alphaFade;
+        layer.opacity=Math.min(1,layer.opacity+this.config.regenRate*cell.layers.length);
+        if(layer.opacity<=0) continue;
+
+        // Spread to random subset of neighbors
+        const neighbors=this.getRandomNeighbors(x,y,this.config.neighborChecks);
+        for(const [nx,ny] of neighbors){
+          const neighborCell=this.grid[ny][nx];
+          if(Math.random()<layer.growthPotential*this.config.growthProbability){
+            let newColor=layer.color;
+            let newOpacity=layer.opacity*0.8;
+            if(layer.role=="symbiotic" && neighborCell.layers.length>0){
+              const other=neighborCell.layers[0];
+              newColor=this.mixColors(layer.color,other.color);
+            } else if(layer.role=="aggressive" && neighborCell.layers.length>0){
+              neighborCell.layers[0].color=layer.color;
+            }
+            const newLayer=new Layer(newColor,newOpacity,layer.role,layer.growthPotential);
+            if(neighborCell.layers.length<neighborCell.maxLayers){
+              newLayers.push([nx,ny,newLayer]);
+            }
+            newActive.add(`${nx},${ny}`);
+          }
+        }
+      }
+      if(cell.layers.length>0) newActive.add(`${x},${y}`);
+      // Remove dead layers
+      cell.layers=cell.layers.filter(l=>l.opacity>0);
+    }
+
+    // Apply new layers
+    for(const [x,y,l] of newLayers){
+      this.grid[y][x].addLayer(l);
+    }
+    this.activeCells=newActive;
+  }
+
+  getRandomNeighbors(x,y,count){
+    const dirs=[[0,1],[1,0],[0,-1],[-1,0],[1,1],[1,-1],[-1,1],[-1,-1]];
+    const shuffled=dirs.sort(()=>Math.random()-0.5);
+    const result=[];
+    for(let i=0;i<count;i++){
+      const dx=shuffled[i][0], dy=shuffled[i][1];
+      const nx=x+dx, ny=y+dy;
+      if(nx>=0 && nx<this.config.gridWidth && ny>=0 && ny<this.config.gridHeight){
+        result.push([nx,ny]);
+      }
+    }
+    return result;
+  }
+
+  mixColors(c1,c2){
+    const rgb1=c1.split(',').map(Number);
+    const rgb2=c2.split(',').map(Number);
+    const r=Math.floor((rgb1[0]+rgb2[0])/2);
+    const g=Math.floor((rgb1[1]+rgb2[1])/2);
+    const b=Math.floor((rgb1[2]+rgb2[2])/2);
+    return `${r},${g},${b}`;
+  }
+
+  drawGrid(){
+    this.ctx.clearRect(0,0,this.canvas.width,this.canvas.height);
+    for(let y=0;y<this.config.gridHeight;y++){
+      for(let x=0;x<this.config.gridWidth;x++){
+        const cell=this.grid[y][x];
+        if(cell.layers.length==0) continue;
+        const cx=x*this.config.cellSize+this.config.cellSize/2;
+        const cy=y*this.config.cellSize+this.config.cellSize/2;
+        for(const layer of cell.layers){
+          const grad=this.ctx.createRadialGradient(cx,cy,0,cx,cy,this.config.cellSize/2);
+          grad.addColorStop(0,`rgba(${layer.color},${layer.opacity})`);
+          grad.addColorStop(1,`rgba(${layer.color},0)`);
+          this.ctx.fillStyle=grad;
+          this.ctx.beginPath();
+          this.ctx.arc(cx,cy,this.config.cellSize/2,0,2*Math.PI);
+          this.ctx.fill();
+        }
+      }
+    }
+  }
+
+  animate(){
+    this.updateGrid();
+    this.drawGrid();
+    requestAnimationFrame(this.animate.bind(this));
+  }
+
+  reset(){
+    this.grid=[];
+    this.activeCells=new Set();
+    for(let y=0;y<this.config.gridHeight;y++){
+      const row=[];
+      for(let x=0;x<this.config.gridWidth;x++){
+        row.push(new Cell(this.config.maxLayers));
+      }
+      this.grid.push(row);
+    }
+    this.seedGrid();
+  }
+}
+
+// Initialize
+const moss=new MossGrid("mossCanvas");
+
+// Controls
+document.getElementById("growthProb").addEventListener("input",e=>moss.config.growthProbability=parseFloat(e.target.value));
+document.getElementById("alphaFade").addEventListener("input",e=>moss.config.alphaFade=parseFloat(e.target.value));
+document.getElementById("cellSize").addEventListener("input",e=>{
+  moss.config.cellSize=parseInt(e.target.value);
+  moss.canvas.width=moss.config.gridWidth*moss.config.cellSize;
+  moss.canvas.height=moss.config.gridHeight*moss.config.cellSize;
+});
+document.getElementById("initialSeeds").addEventListener("change",e=>{
+  moss.config.initialSeeds=parseInt(e.target.value);
+});
+document.getElementById("reset").addEventListener("click",()=>moss.reset());
+</script>
+</body>
+</html>

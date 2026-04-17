@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>mossim</title>
+<style>
+  body, html { 
+    margin:0; padding:0; background:#0a0a0a; overflow:hidden; 
+    font-family:'Courier New',monospace; color:#4a7c59; 
+  }
+  canvas { display:block; margin:auto; background:radial-gradient(circle, #0f1a0f 0%, #050a05 100%);}
+  #controls { 
+    position:absolute; top:10px; left:10px; z-index:10; 
+    background:rgba(0,20,0,0.9); padding:15px; border-radius:8px;
+    border:1px solid #2a4a2a; backdrop-filter:blur(5px);
+    font-size:12px; line-height:1.4;
+  }
+  label { display:block; margin:8px 0; color:#6fa86f; }
+  input[type="range"] { width:120px; }
+  button { 
+    background:#2a4a2a; color:#8fb98f; border:1px solid #4a7c59; 
+    padding:5px 10px; border-radius:4px; cursor:pointer; margin:2px;
+  }
+  button:hover { background:#3a5a3a; }
+  #stats { 
+    position:absolute; top:10px; right:10px; z-index:10;
+    background:rgba(0,20,0,0.9); padding:10px; border-radius:8px;
+    border:1px solid #2a4a2a; font-size:11px;
+  }
+  .role-info { margin:5px 0; }
+  .aggressive { color:#ff6b6b; }
+  .defensive { color:#0000ff; }
+  .symbiotic { color:#7a00e9; }
+  .decomposer { color:#00ff00; }
+  .pioneer { color:#ffd700; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <label>Grid Resolution: <input type="range" id="gridResolution" min="50" max="200" step="10" value="120"></label>
+  <label>Cell Size: <input type="range" id="cellSize" min="2" max="15" step="1" value="5"></label>
+  <label>Ecosystem Speed: <input type="range" id="speed" min="0.1" max="2" step="0.1" value="1"></label>
+  <label>Growth Rate: <input type="range" id="growthRate" min="0.3" max="1" step="0.01" value="0.65"></label>
+  <label>Mutation Rate: <input type="range" id="mutationRate" min="0" max="0.1" step="0.005" value="0.02"></label>
+  <label>Competition: <input type="range" id="competition" min="0.1" max="1" step="0.05" value="0.4"></label>
+  <button id="reset">Reset Ecosystem</button>
+  <button id="pause">Pause</button>
+  <div style="margin-top:10px; font-size:10px; color:#5a8a5a;">
+    <div class="aggressive">■ Aggressive: Fast spread, kills others</div>
+    <div class="defensive">■ Defensive: Slow, high resistance</div>
+    <div class="symbiotic">■ Symbiotic: Enhances neighbors</div>
+    <div class="decomposer">■ Decomposer: Recycles dead matter</div>
+    <div class="pioneer">■ Pioneer: Colonizes empty areas</div>
+  </div>
+</div>
+
+<div id="stats">
+  <div id="population">Population: 0</div>
+  <div id="diversity">Diversity: 0</div>
+  <div id="fps">FPS: 0</div>
+  <div class="role-info aggressive" id="aggressiveCount">Aggressive: 0</div>
+  <div class="role-info defensive" id="defensiveCount">Defensive: 0</div>
+  <div class="role-info symbiotic" id="symbioticCount">Symbiotic: 0</div>
+  <div class="role-info decomposer" id="decomposerCount">Decomposer: 0</div>
+  <div class="role-info pioneer" id="pioneerCount">Pioneer: 0</div>
+</div>
+
+<h1 style="text-align:center;">mossim</h1>
+
+<canvas id="mossCanvas"></canvas>
+
+<script>
+class MossCell {
+  constructor(x, y) {
+    this.x = x;
+    this.y = y;
+    this.role = null;
+    this.energy = 0;
+    this.age = 0;
+    this.maxAge = 1000 + Math.random() * 500;
+    this.reproductionCooldown = 0;
+    this.dying = false;
+    this.dead = false;
+    this.fade = 1;
+    this.deadTimer = 0;
+  }
+
+  setRole(role, energy = 0.8) {
+    this.role = role;
+    this.energy = Math.min(1, energy);
+    this.age = 0;
+    this.reproductionCooldown = role.reproductionDelay || 0;
+  }
+
+  update(grid, config) {
+    if (!this.role && !this.dying && !this.dead) return false;
+    if (this.dying) {
+      this.fade -= 0.08;
+      if (this.fade <= 0) {
+        this.dying = false;
+        this.dead = true;
+        this.deadTimer = 20;
+      }
+      return true;
+    }
+    if (this.dead) {
+      this.deadTimer--;
+      if (this.deadTimer <= 0) return false;
+      // Decomposer or aggressive can replace dead cells
+      const neighbors = grid.getNeighbors(this.x, this.y);
+      for (const neighbor of neighbors) {
+        if ((neighbor.role && (neighbor.role.name === "decomposer" || neighbor.role.name === "aggressive")) && neighbor.canReproduce()) {
+          neighbor.reproduce(this, config);
+          this.dead = false;
+          return true;
+        }
+      }
+      // Defensive cells adjacent to dead cells can become decomposers
+      for (const neighbor of neighbors) {
+        if (neighbor.role && neighbor.role.name === "defensive" && Math.random() < 0.08) {
+          neighbor.setRole(roleTypes.decomposer, neighbor.energy);
+        }
+      }
+      return true;
+    }
+    this.age++;
+    this.reproductionCooldown = Math.max(0, this.reproductionCooldown - 1);
+    this.energy -= this.role.energyDecay * config.speed;
+    // Population pushback: gain energy and spread faster when surrounded by fewer same-type cells
+    const neighbors = grid.getNeighbors(this.x, this.y);
+    const sameType = neighbors.filter(n => n.role && n.role.name === (this.role ? this.role.name : ""));
+    const pushbackBonus = Math.max(0, 4 - sameType.length) * 0.02;
+    this.energy += pushbackBonus;
+    if (this.canReproduce() && Math.random() < pushbackBonus * 2) {
+      const emptySpots = neighbors.filter(n => !n.role && !n.dying && !n.dead);
+      if (emptySpots.length > 0) {
+        this.reproduce(emptySpots[Math.floor(Math.random() * emptySpots.length)], config);
+      }
+    }
+    // Random death chance for all cells
+    if (Math.random() < 0.002) {
+      this.die(grid, true);
+      return true;
+    }
+    if (this.age > this.maxAge * 0.8) {
+      this.energy -= 0.001 * config.speed;
+      const ageFrac = (this.age - this.maxAge * 0.8) / (this.maxAge * 0.2);
+      if (Math.random() < ageFrac * 0.5) {
+        // Patch death for all cell types
+        const patch = neighbors.filter(n => n.role && n.role.name === this.role.name && !n.dying);
+        this.die(grid, true);
+        patch.forEach(n => { if (n.age > n.maxAge * 0.6 && Math.random() < 0.7) n.die(grid, true); });
+        return true;
+      }
+    }
+    // Defensive cells adjacent to empty cells can become pioneers
+    if (this.role && this.role.name === "defensive") {
+      if (neighbors.some(n => !n.role && !n.dying && !n.dead) && Math.random() < 0.08) {
+        this.setRole(roleTypes.pioneer, this.energy);
+      }
+    }
+    // Role transitions for pioneers and decomposers
+    if (this.role && this.role.name === "pioneer" && this.age > this.maxAge * 0.3) {
+      this.setRole(roleTypes.defensive, this.energy);
+    }
+    if (this.role && this.role.name === "decomposer" && this.age > this.maxAge * 0.7) {
+      this.setRole(roleTypes.defensive, this.energy);
+    }
+    this.role.update(this, grid, config);
+    if (this.energy <= 0 || this.age > this.maxAge) {
+      this.die(grid, true);
+      return true;
+    }
+    return true;
+  }
+
+  die(grid, fadeOut = false) {
+    if (Math.random() < 0.3) {
+      grid.addNutrient(this.x, this.y, this.energy * 0.5);
+    }
+    if (fadeOut) {
+      this.dying = true;
+      this.role = null;
+      this.energy = 0;
+      this.fade = 1;
+    } else {
+      this.role = null;
+      this.energy = 0;
+    }
+  }
+
+  canReproduce() {
+    return this.energy > 0.4 && this.reproductionCooldown <= 0 && this.age > 10 && this.age < this.maxAge * 0.8;
+  }
+
+  reproduce(targetCell, config) {
+    if (!this.canReproduce() || targetCell.role) return false;
+
+    let newRole = this.role;
+    
+    if (Math.random() < config.mutationRate) {
+      newRole = this.mutateRole();
+    }
+
+    targetCell.setRole(newRole, this.energy * 0.8);
+    this.energy *= 0.9;
+    this.reproductionCooldown = this.role.reproductionDelay || 20;
+    
+    return true;
+  }
+
+  mutateRole() {
+    const roles = Object.values(roleTypes);
+    return roles[Math.floor(Math.random() * roles.length)];
+  }
+}
+
+const roleTypes = {
+  aggressive: {
+    name: "aggressive",
+    color: [255, 107, 107],
+    energyDecay: 0.00045, // base decay
+    reproductionDelay: 9,
+    spreadRate: 0.65,
+    baseEnergyGain: 0.006,
+    update: function(cell, grid, config) {
+      const neighbors = grid.getNeighbors(cell.x, cell.y);
+      // Extra decay for large patches
+      const aggressiveNeighbors = neighbors.filter(n => n.role && n.role.name === "aggressive").length;
+      cell.energy -= 0.005 * aggressiveNeighbors * config.speed;
+      // Border cells (with non-aggressive neighbors) are more likely to die
+      const border = neighbors.some(n => n.role && n.role.name !== "aggressive");
+      if (border && Math.random() < 0.03) {
+        cell.energy -= 0.05;
+      }
+      cell.energy += this.baseEnergyGain * config.speed;
+      for (const neighbor of neighbors) {
+        if (neighbor.role && neighbor.role !== this && neighbor.energy < cell.energy) {
+          let stealFactor = neighbor.role.name === "defensive" ? 0.2 : 0.5;
+          const stolen = Math.min(0.15, neighbor.energy * stealFactor);
+          neighbor.energy -= stolen * config.competition;
+          cell.energy += stolen * 1.2;
+          if (neighbor.energy < 0.05 && neighbor.role.name !== "defensive") {
+            neighbor.die(grid);
+          }
+        }
+      }
+      if (cell.canReproduce()) {
+        const emptySpots = neighbors.filter(n => !n.role);
+        if (emptySpots.length > 0) {
+          const reproductions = Math.min(emptySpots.length, cell.energy > 0.8 ? 2 : 1);
+          for (let i = 0; i < reproductions; i++) {
+            if (Math.random() < this.spreadRate * config.growthRate && emptySpots[i]) {
+              cell.reproduce(emptySpots[i], config);
+            }
+          }
+        }
+      }
+    }
+  },
+  defensive: {
+    name: "defensive",
+    color: [0, 0, 235],
+    energyDecay: 0.00018,
+    reproductionDelay: 13,
+    spreadRate: 0.7,
+    baseEnergyGain: 0.006,
+    update: function(cell, grid, config) {
+      cell.energy += this.baseEnergyGain * config.speed;
+      const neighbors = grid.getNeighbors(cell.x, cell.y);
+      let threats = 0;
+      for (const neighbor of neighbors) {
+        if (neighbor.role && neighbor.role.name === "aggressive") {
+          threats++;
+          cell.energy += 0.012 * config.speed;
+          // Defensive cells can reclaim weak aggressive border cells
+          if (neighbor.energy < 0.2 && Math.random() < 0.2) {
+            neighbor.die(grid);
+            cell.energy += 0.1;
+          }
+        }
+        if (neighbor.role && neighbor.role.name === "defensive") {
+          neighbor.energy += 0.003 * config.speed;
+          cell.energy += 0.003 * config.speed;
+        }
+      }
+      // // Extra decay for large patches
+      // const defensiveNeighbors = neighbors.filter(n => n.role && n.role.name === "defensive").length;
+      // cell.energy -= 0.0005 * defensiveNeighbors * config.speed;
+      if (cell.canReproduce()) {
+        const emptySpots = neighbors.filter(n => !n.role);
+        const spreadBonus = Math.min(threats * 0.5, 1.0);
+        if (emptySpots.length > 0 && Math.random() < (this.spreadRate + spreadBonus) * config.growthRate) {
+          const target = emptySpots[Math.floor(Math.random() * emptySpots.length)];
+          cell.reproduce(target, config);
+        }
+      }
+    }
+  },
+  symbiotic: {
+    name: "symbiotic",
+    color: [104, 34, 139],
+    energyDecay: 0.00022,
+    reproductionDelay: 11,
+    spreadRate: 0.8,
+    baseEnergyGain: 0.005,
+    update: function(cell, grid, config) {
+      cell.energy += this.baseEnergyGain * config.speed;
+      const neighbors = grid.getNeighbors(cell.x, cell.y);
+      const roleTypes = new Set();
+      let symbioticNeighbors = 0;
+      neighbors.forEach(neighbor => {
+        if (neighbor.role) {
+          roleTypes.add(neighbor.role.name);
+          if (neighbor.role !== this) {
+            neighbor.energy += 0.01 * config.speed;
+            cell.energy += 0.007 * config.speed;
+            // Symbiotic cells can reclaim weak border cells
+            if (neighbor.energy < 0.15 && Math.random() < 0.15) {
+              neighbor.die(grid);
+              cell.energy += 0.08;
+            }
+          } else {
+            symbioticNeighbors++;
+            neighbor.energy += 0.004 * config.speed;
+            cell.energy += 0.004 * config.speed;
+          }
+        }
+      });
+      cell.energy += roleTypes.size * 0.012 * config.speed;
+      // Extra decay for large patches
+      const symbNeighbors = neighbors.filter(n => n.role && n.role.name === "symbiotic").length;
+      cell.energy -= 0.005 * symbNeighbors * config.speed;
+      if (cell.canReproduce()) {
+        const diversityBonus = roleTypes.size > 2 ? 0.7 : 0;
+        const emptySpots = neighbors.filter(n => !n.role);
+        if (emptySpots.length > 0 && Math.random() < (this.spreadRate + diversityBonus) * config.growthRate) {
+          const target = emptySpots[Math.floor(Math.random() * emptySpots.length)];
+          cell.reproduce(target, config);
+        }
+      }
+    }
+  },
+  decomposer: {
+    name: "decomposer",
+    color: [0, 128, 0],
+    energyDecay: 0.0003,
+    reproductionDelay: 8,
+    spreadRate: 0.8,
+    baseEnergyGain: 0.005,
+    update: function(cell, grid, config) {
+      cell.energy += this.baseEnergyGain * config.speed;
+      const neighbors = grid.getNeighbors(cell.x, cell.y);
+      const emptyNeighbors = neighbors.filter(n => !n.role && !n.dying);
+      const nutrient = grid.getNutrient(cell.x, cell.y);
+      if (nutrient > 0) {
+        const consumed = Math.min(nutrient, 0.3);
+        cell.energy += consumed * 5;
+        grid.consumeNutrient(cell.x, cell.y, consumed);
+      }
+      let foundWeakCells = false;
+      neighbors.forEach(neighbor => {
+        if (neighbor.dying) {
+          foundWeakCells = true;
+          const gained = Math.min(neighbor.energy * 0.9, 0.18);
+          cell.energy += gained * 3;
+          neighbor.energy *= 0.6;
+          grid.addNutrient(neighbor.x, neighbor.y, gained * 0.8);
+          if (Math.random() < 0.7) {
+            const randomNeighbor = neighbors[Math.floor(Math.random() * neighbors.length)];
+            grid.addNutrient(randomNeighbor.x, randomNeighbor.y, gained * 0.6);
+          }
+        }
+      });
+      // Boost decomposer energy and spread if empty neighbors exist
+      if (emptyNeighbors.length > 0) {
+        cell.energy += 0.02 * emptyNeighbors.length * config.speed;
+        if (cell.canReproduce()) {
+          for (let i = 0; i < Math.min(2, emptyNeighbors.length); i++) {
+            if (Math.random() < (this.spreadRate + 0.3) * config.growthRate) {
+              cell.reproduce(emptyNeighbors[i], config);
+            }
+          }
+        }
+      }
+      // Extra decay for large patches
+      const decompNeighbors = neighbors.filter(n => n.role && n.role.name === "decomposer").length;
+      if (decompNeighbors > 2) {
+        cell.setRole(roleTypes.defensive, cell.energy);
+      }
+      cell.energy -= 0.005 * decompNeighbors * config.speed;
+      if (cell.canReproduce()) {
+        const activityBonus = foundWeakCells ? 0.7 : 0;
+        const emptySpots = neighbors.filter(n => !n.role);
+        if (emptySpots.length > 0 && Math.random() < (this.spreadRate + activityBonus) * config.growthRate) {
+          const target = emptySpots[Math.floor(Math.random() * emptySpots.length)];
+          cell.reproduce(target, config);
+        }
+      }
+    }
+  },
+  pioneer: {
+    name: "pioneer",
+    color: [255, 234, 167],
+    energyDecay: 0.0005,
+    reproductionDelay: 5,
+    spreadRate: 1.0,
+    baseEnergyGain: 0.012,
+    update: function(cell, grid, config) {
+      cell.energy += this.baseEnergyGain * config.speed;
+      const neighbors = grid.getNeighbors(cell.x, cell.y);
+      const emptyNeighbors = neighbors.filter(n => !n.role && !n.dying);
+      const occupiedNeighbors = neighbors.filter(n => n.role);
+      const eligibleTargets = emptyNeighbors.filter(target => grid.getNeighbors(target.x, target.y).filter(n => n.role).length < 2);
+      if (emptyNeighbors.length > 0) {
+        if (eligibleTargets.length > 0) {
+          cell.energy += 0.03 * eligibleTargets.length * config.speed;
+          if (cell.canReproduce()) {
+            for (let i = 0; i < Math.min(3, eligibleTargets.length); i++) {
+              if (Math.random() < (this.spreadRate + 0.3) * config.growthRate) {
+                cell.reproduce(eligibleTargets[i], config);
+              }
+            }
+          }
+        }
+      }
+      if (emptyNeighbors.length > 2) {
+        cell.energy += 0.018 * config.speed;
+      }
+      if (occupiedNeighbors.length > 5) {
+        cell.energy -= 0.003 * config.speed;
+      }
+      neighbors.forEach(neighbor => {
+        if (neighbor.role && neighbor.role.name === "aggressive" && neighbor.energy < 0.18 && Math.random() < 0.18) {
+          neighbor.die(grid);
+          cell.energy += 0.09;
+        }
+      });
+      if (cell.canReproduce() && eligibleTargets.length > 0) {
+        const longRangeEmpty = grid.getEmptyNeighbors(cell.x, cell.y, 2);
+        const allTargets = [...eligibleTargets];
+        longRangeEmpty.forEach(target => {
+          if (Math.random() < 0.7) allTargets.push(target);
+        });
+        const reproductions = cell.energy > 0.8 ? Math.min(3, allTargets.length) : 1;
+        for (let i = 0; i < reproductions; i++) {
+          if (allTargets.length > 0 && Math.random() < this.spreadRate * config.growthRate) {
+            const target = allTargets[Math.floor(Math.random() * allTargets.length)];
+            if (cell.reproduce(target, config)) {
+              const index = allTargets.indexOf(target);
+              allTargets.splice(index, 1);
+            }
+          }
+        }
+      }
+    }
+  }
+};
+
+class EcosystemGrid {
+  constructor(canvasId) {
+    this.canvas = document.getElementById(canvasId);
+    this.ctx = this.canvas.getContext('2d');
+    
+    this.config = {
+      cellSize: 7,
+      gridWidth: 150,
+      gridHeight: 100,
+      speed: 1,
+      growthRate: 0.65,
+      mutationRate: 0.02,
+      competition: 0.4
+    };
+
+    this.canvas.width = this.config.gridWidth * this.config.cellSize;
+    this.canvas.height = this.config.gridHeight * this.config.cellSize;
+
+    this.grid = new Array(this.config.gridHeight);
+    this.activeCells = [];
+    this.nutrients = new Map();
+    this.frameCount = 0;
+    this.lastFpsTime = 0;
+    this.fps = 0;
+    this.isPaused = false;
+
+    this.neighborOffsets = [
+      [-1,-1], [-1,0], [-1,1],
+      [0,-1],          [0,1],
+      [1,-1],  [1,0],  [1,1]
+    ];
+
+    this.initializeGrid();
+    this.seedEcosystem();
+    this.animate();
+  }
+
+  initializeGrid() {
+    for (let y = 0; y < this.config.gridHeight; y++) {
+      this.grid[y] = new Array(this.config.gridWidth);
+      for (let x = 0; x < this.config.gridWidth; x++) {
+        this.grid[y][x] = new MossCell(x, y);
+      }
+    }
+  }
+
+  seedEcosystem() {
+    const roles = Object.values(roleTypes);
+    // Reduce seed count for sparser initial population
+    const seedCount = 10;
+    
+    for (let i = 0; i < seedCount; i++) {
+      const x = Math.floor(Math.random() * this.config.gridWidth);
+      const y = Math.floor(Math.random() * this.config.gridHeight);
+      const role = roles[Math.floor(Math.random() * roles.length)];
+      
+      this.grid[y][x].setRole(role, 0.8 + Math.random() * 0.2);
+      this.activeCells.push(this.grid[y][x]);
+    }
+    
+    const nutrientPatches = Math.floor(this.config.gridWidth * this.config.gridHeight * 0.1);
+    for (let i = 0; i < nutrientPatches; i++) {
+      const x = Math.floor(Math.random() * this.config.gridWidth);
+      const y = Math.floor(Math.random() * this.config.gridHeight);
+      this.addNutrient(x, y, Math.random() * 0.6 + 0.3);
+    }
+  }
+
+  getNeighbors(x, y, radius = 1) {
+    const neighbors = [];
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        const nx = x + dx;
+        const ny = y + dy;
+        if (nx >= 0 && nx < this.config.gridWidth && ny >= 0 && ny < this.config.gridHeight) {
+          neighbors.push(this.grid[ny][nx]);
+        }
+      }
+    }
+    return neighbors;
+  }
+
+  getEmptyNeighbors(x, y, radius = 1) {
+    return this.getNeighbors(x, y, radius).filter(cell => !cell.role);
+  }
+
+  addNutrient(x, y, amount) {
+    const key = `${x},${y}`;
+    this.nutrients.set(key, (this.nutrients.get(key) || 0) + amount);
+  }
+
+  getNutrient(x, y) {
+    return this.nutrients.get(`${x},${y}`) || 0;
+  }
+
+  consumeNutrient(x, y, amount) {
+    const key = `${x},${y}`;
+    const current = this.nutrients.get(key) || 0;
+    const remaining = Math.max(0, current - amount);
+    if (remaining === 0) {
+      this.nutrients.delete(key);
+    } else {
+      this.nutrients.set(key, remaining);
+    }
+  }
+
+  update() {
+    if (this.isPaused) return;
+
+    this.activeCells = this.activeCells.filter(cell => {
+      const isAlive = cell.update(this, this.config);
+      return isAlive;
+    });
+
+    for (let y = 0; y < this.config.gridHeight; y++) {
+      for (let x = 0; x < this.config.gridWidth; x++) {
+        const cell = this.grid[y][x];
+        if (cell.role && !this.activeCells.includes(cell)) {
+          this.activeCells.push(cell);
+        }
+      }
+    }
+
+    if (this.frameCount % 300 === 0) {
+      this.addEnvironmentalPressure();
+    }
+
+    this.frameCount++;
+  }
+
+  addEnvironmentalPressure() {
+    const patchCount = Math.floor(Math.random() * 30) + 20;
+    for (let i = 0; i < patchCount; i++) {
+      const x = Math.floor(Math.random() * this.config.gridWidth);
+      const y = Math.floor(Math.random() * this.config.gridHeight);
+      const amount = Math.random() * 0.5 + 0.2;
+      this.addNutrient(x, y, amount);
+      
+      const neighbors = this.getNeighbors(x, y, 2);
+      neighbors.forEach(neighbor => {
+        if (Math.random() < 0.5) {
+          this.addNutrient(neighbor.x, neighbor.y, amount * 0.7);
+        }
+      });
+    }
+    
+    if (Math.random() < 0.6) {
+      for (const cell of this.activeCells) {
+        cell.energy += 0.1 * Math.random();
+      }
+    }
+  }
+
+  render() {
+    this.ctx.fillStyle = '#050a05';
+    this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    const size = this.config.cellSize;
+    for (const cell of this.activeCells) {
+      if (!cell.role && !cell.dying && !cell.dead) continue;
+      const x = cell.x * size;
+      const y = cell.y * size;
+      let r, g, b;
+      if (cell.dead) {
+        r = g = b = 120;
+      } else if (cell.role) {
+        [r, g, b] = cell.role.color;
+      } else {
+        r = g = b = 30;
+      }
+      const ageAlpha = cell.role ? 1 - (cell.age / cell.maxAge) * 0.7 : 1;
+      let alpha = cell.role ? Math.max(0.2, Math.min(1, cell.energy * ageAlpha)) : 0.2;
+      if (cell.dying) alpha *= cell.fade;
+      if (cell.dead) alpha *= 0.3;
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.arc(x + size/2, y + size/2, size/2 - 1, 0, 2 * Math.PI);
+      this.ctx.closePath();
+      this.ctx.fillStyle = `rgba(${r},${g},${b},${alpha})`;
+      this.ctx.fill();
+      this.ctx.restore();
+    }
+    this.updateStats();
+  }
+
+  updateStats() {
+    const now = performance.now();
+    if (now - this.lastFpsTime > 1000) {
+      this.fps = Math.round((this.frameCount * 1000) / (now - this.lastFpsTime));
+      this.frameCount = 0;
+      this.lastFpsTime = now;
+    }
+
+    const roleCounts = {};
+    let totalPop = 0;
+    
+    for (const cell of this.activeCells) {
+      if (cell.role) {
+        roleCounts[cell.role.name] = (roleCounts[cell.role.name] || 0) + 1;
+        totalPop++;
+      }
+    }
+
+    const diversity = Object.keys(roleCounts).length;
+
+    document.getElementById('population').textContent = `Population: ${totalPop}`;
+    document.getElementById('diversity').textContent = `Diversity: ${diversity}/5`;
+    document.getElementById('fps').textContent = `FPS: ${this.fps}`;
+    
+    Object.keys(roleTypes).forEach(role => {
+      const element = document.getElementById(role + 'Count');
+      if (element) {
+        element.textContent = `${roleTypes[role].name}: ${roleCounts[role] || 0}`;
+      }
+    });
+  }
+
+  animate() {
+    this.update();
+    this.render();
+    requestAnimationFrame(() => this.animate());
+  }
+
+  reset() {
+    this.activeCells = [];
+    this.nutrients.clear();
+    this.frameCount = 0;
+    
+    this.grid = new Array(this.config.gridHeight);
+    this.initializeGrid();
+    
+    this.canvas.width = this.config.gridWidth * this.config.cellSize;
+    this.canvas.height = this.config.gridHeight * this.config.cellSize;
+    
+    this.seedEcosystem();
+  }
+
+  pause() {
+    this.isPaused = !this.isPaused;
+    document.getElementById('pause').textContent = this.isPaused ? 'Resume' : 'Pause';
+  }
+}
+
+const ecosystem = new EcosystemGrid("mossCanvas");
+
+document.getElementById("gridResolution").addEventListener("input", e => {
+  const resolution = parseInt(e.target.value);
+  const aspectRatio = 3/2;
+  
+  ecosystem.config.gridWidth = resolution;
+  ecosystem.config.gridHeight = Math.floor(resolution / aspectRatio);
+  
+  ecosystem.reset();
+});
+
+document.getElementById("cellSize").addEventListener("input", e => {
+  const newSize = parseInt(e.target.value);
+  ecosystem.config.cellSize = newSize;
+  
+  ecosystem.canvas.width = ecosystem.config.gridWidth * newSize;
+  ecosystem.canvas.height = ecosystem.config.gridHeight * newSize;
+  
+  const maxWidth = window.innerWidth - 40;
+  const maxHeight = window.innerHeight - 40;
+  
+  if (ecosystem.canvas.width > maxWidth || ecosystem.canvas.height > maxHeight) {
+    const scaleX = maxWidth / ecosystem.canvas.width;
+    const scaleY = maxHeight / ecosystem.canvas.height;
+    const scale = Math.min(scaleX, scaleY);
+    
+    ecosystem.canvas.style.transform = `scale(${scale})`;
+    ecosystem.canvas.style.transformOrigin = 'top left';
+  } else {
+    ecosystem.canvas.style.transform = '';
+    ecosystem.canvas.style.transformOrigin = '';
+  }
+});
+
+document.getElementById("speed").addEventListener("input", e => {
+  ecosystem.config.speed = parseFloat(e.target.value);
+});
+
+document.getElementById("growthRate").addEventListener("input", e => {
+  ecosystem.config.growthRate = parseFloat(e.target.value);
+});
+
+document.getElementById("mutationRate").addEventListener("input", e => {
+  ecosystem.config.mutationRate = parseFloat(e.target.value);
+});
+
+document.getElementById("competition").addEventListener("input", e => {
+  ecosystem.config.competition = parseFloat(e.target.value);
+});
+
+document.getElementById("reset").addEventListener("click", () => ecosystem.reset());
+document.getElementById("pause").addEventListener("click", () => ecosystem.pause());
+</script>
+</body>
+</html>

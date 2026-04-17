@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>mossim enhanced</title>
+<style>
+  body, html { 
+    margin:0; padding:0; background:#0a0a0a; overflow:hidden; 
+    font-family:'Courier New',monospace; color:#4a7c59; 
+  }
+  canvas { display:block; margin:auto; background:radial-gradient(circle, #0f1a0f 0%, #050a05 100%);}
+  #controls { 
+    position:absolute; top:10px; left:10px; z-index:10; 
+    background:rgba(0,20,0,0.9); padding:15px; border-radius:8px;
+    border:1px solid #2a4a2a; backdrop-filter:blur(5px);
+    font-size:12px; line-height:1.4; max-width:300px;
+  }
+  label { display:block; margin:8px 0; color:#6fa86f; }
+  input[type="range"] { width:120px; }
+  button { 
+    background:#2a4a2a; color:#8fb98f; border:1px solid #4a7c59; 
+    padding:5px 10px; border-radius:4px; cursor:pointer; margin:2px;
+  }
+  button:hover { background:#3a5a3a; }
+  #stats { 
+    position:absolute; top:10px; right:10px; z-index:10;
+    background:rgba(0,20,0,0.9); padding:10px; border-radius:8px;
+    border:1px solid #2a4a2a; font-size:11px;
+  }
+  #events {
+    position:absolute; bottom:10px; left:10px; z-index:10;
+    background:rgba(0,20,0,0.9); padding:10px; border-radius:8px;
+    border:1px solid #2a4a2a; font-size:11px; max-width:400px;
+    max-height:150px; overflow-y:auto;
+  }
+  .role-info { margin:5px 0; }
+  .aggressive { color:#ff6b6b; }
+  .defensive { color:#0000ff; }
+  .symbiotic { color:#7a00e9; }
+  .decomposer { color:#00ff00; }
+  .pioneer { color:#ffd700; }
+  .event-log { margin:2px 0; opacity:0.8; }
+  .event-crisis { color:#ff9999; }
+  .event-opportunity { color:#99ff99; }
+  .event-balance { color:#9999ff; }
+</style>
+</head>
+<body>
+<div id="controls">
+  <label>Grid Resolution: <input type="range" id="gridResolution" min="50" max="200" step="10" value="120"></label>
+  <label>Cell Size: <input type="range" id="cellSize" min="2" max="15" step="1" value="5"></label>
+  <label>Ecosystem Speed: <input type="range" id="speed" min="0.1" max="2" step="0.1" value="1"></label>
+  <label>Growth Rate: <input type="range" id="growthRate" min="0.3" max="1" step="0.01" value="0.65"></label>
+  <label>Mutation Rate: <input type="range" id="mutationRate" min="0" max="0.1" step="0.005" value="0.02"></label>
+  <label>Competition: <input type="range" id="competition" min="0.1" max="1" step="0.05" value="0.4"></label>
+  <button id="reset">Reset Ecosystem</button>
+  <button id="pause">Pause</button>
+  <button id="triggerEvent">Trigger Random Event</button>
+  <div style="margin-top:10px; font-size:10px; color:#5a8a5a;">
+    <div class="aggressive">■ Aggressive: Fast spread, kills others</div>
+    <div class="defensive">■ Defensive: Slow, high resistance</div>
+    <div class="symbiotic">■ Symbiotic: Enhances neighbors</div>
+    <div class="decomposer">■ Decomposer: Recycles dead matter</div>
+    <div class="pioneer">■ Pioneer: Colonizes empty areas</div>
+  </div>
+</div>
+
+<div id="stats">
+  <div id="population">Population: 0</div>
+  <div id="diversity">Diversity: 0</div>
+  <div id="fps">FPS: 0</div>
+  <div id="balance">Balance: 0%</div>
+  <div class="role-info aggressive" id="aggressiveCount">Aggressive: 0</div>
+  <div class="role-info defensive" id="defensiveCount">Defensive: 0</div>
+  <div class="role-info symbiotic" id="symbioticCount">Symbiotic: 0</div>
+  <div class="role-info decomposer" id="decomposerCount">Decomposer: 0</div>
+  <div class="role-info pioneer" id="pioneerCount">Pioneer: 0</div>
+</div>
+
+<div id="events">
+  <div style="font-weight:bold; color:#8fb98f; margin-bottom:5px;">Event Log:</div>
+  <div id="eventLog"></div>
+</div>
+
+<h1 style="text-align:center;">mossim enhanced</h1>
+
+<canvas id="mossCanvas"></canvas>
+
+<script src="./moss-cell.js"></script>
+<script src="./role-types.js"></script>
+<script src="./ecosystem-grid.js"></script>
+<script src="./main.js"></script>
+</body>
+</html>
